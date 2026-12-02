@@ -680,6 +680,7 @@
   .chip-cat { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; }
   .chip-cat .ic { width: 16px; height: 16px; }
   .nota { color: var(--muted); font-size: 13px; margin: 8px 0; }
+  .total-filtro { margin: 16px 4px 0; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
   .linha-resumo { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 8px; min-height: 52px; padding: 0 16px; border: 1px solid var(--line); border-radius: var(--raio); background: var(--card); color: var(--ink); font-size: 14.5px; font-weight: 600; text-align: left; transition: transform .14s var(--sai), border-color .15s; }
@@ -1202,8 +1203,11 @@
   <label class="campo"><span>Nome</span><input id="caixa-nome" maxlength="40" autocomplete="off" placeholder="Ex.: Gael"></label>
   <div class="campo"><span>Ícone</span></div>
   <div class="cats" id="caixa-icones" role="radiogroup" aria-label="Ícone"></div>
+  <label class="campo"><span>Guardar em</span>
+    <select id="caixa-moeda"><option value="">Real (R$)</option><option value="EUR">Euro (€), comprando aos poucos</option><option value="USD">Dólar (US$), comprando aos poucos</option></select>
+  </label>
   <div class="duas">
-    <label class="campo"><span>Objetivo (R$, opcional)</span><input id="caixa-obj" class="num" inputmode="decimal" placeholder="sem objetivo" autocomplete="off"></label>
+    <label class="campo"><span id="caixa-obj-rot">Objetivo (R$, opcional)</span><input id="caixa-obj" class="num" inputmode="decimal" placeholder="sem objetivo" autocomplete="off"></label>
     <label class="campo"><span>Até quando (opcional)</span><input type="month" id="caixa-prazo"></label>
   </div>
   <p class="previa" id="caixa-sug" hidden></p>
@@ -1212,8 +1216,8 @@
     <label class="campo"><span>No dia</span><input type="number" id="caixa-dia" min="1" max="28" value="5" inputmode="numeric"></label>
   </div>
   <div class="previa previa-caixa" id="caixa-previa" hidden></div>
-  <label class="campo"><span>Saldo no banco hoje (opcional, com rendimento)</span><input id="caixa-real" class="num" inputmode="decimal" autocomplete="off"></label>
-  <p class="nota" style="margin-top:-8px">Se o dinheiro rende num CDB, poupança ou Tesouro, informe o saldo que aparece lá. O app mostra quanto rendeu.</p>
+  <label class="campo"><span id="caixa-real-rot">Saldo no banco hoje (opcional, com rendimento)</span><input id="caixa-real" class="num" inputmode="decimal" autocomplete="off"></label>
+  <p class="nota" style="margin-top:-8px" id="caixa-real-nota">Se o dinheiro rende num CDB, poupança ou Tesouro, informe o saldo que aparece lá. O app mostra quanto rendeu.</p>
   <div class="erro" id="caixa-erro" role="alert"></div>
   <button class="btn" type="submit" id="caixa-salvar">Salvar</button>
   <div class="acoes-extra" id="caixa-acoes" hidden>
@@ -1225,7 +1229,10 @@
 <form class="painel" id="painel-mov" hidden novalidate>
   <div class="alca" aria-hidden="true"></div>
   <h2 id="mov-tit">Guardar</h2>
-  <label class="campo valor-grande"><span>Valor (R$)</span><input id="mov-valor" class="num" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+  <label class="campo" id="mov-para-rot" hidden><span>Para quê</span><input id="mov-para" maxlength="80" autocomplete="off" placeholder="Ex.: Entrada do processo"></label>
+  <label class="campo valor-grande" id="mov-valor-rot"><span>Valor (R$)</span><input id="mov-valor" class="num" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+  <label class="campo valor-grande" id="mov-moeda-rot" hidden><span id="mov-moeda-tit">Euros comprados (€)</span><input id="mov-moeda" class="num" inputmode="decimal" placeholder="0,00" autocomplete="off"></label>
+  <p class="nota num" id="mov-cotacao" hidden></p>
   <label class="campo"><span>Data</span><input type="date" id="mov-data"></label>
   <label class="toggle"><span id="mov-feito-rot">Já saiu da conta</span><input type="checkbox" id="mov-feito"></label>
   <p class="nota" id="mov-nota"></p>

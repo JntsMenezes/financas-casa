@@ -7,6 +7,14 @@ const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey, {
 
 const $ = (id) => document.getElementById(id);
 const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+// Caixinha em moeda estrangeira (moeda = 'EUR' ou 'USD'); sem moeda é real.
+const fmtsMoeda = new Map();
+function moedaFmt(m) {
+  if (!m) return brl;
+  if (!fmtsMoeda.has(m)) fmtsMoeda.set(m, new Intl.NumberFormat("pt-BR", { style: "currency", currency: m }));
+  return fmtsMoeda.get(m);
+}
+const NOME_MOEDA = { EUR: ["euro", "euros"], USD: ["dólar", "dólares"] };
 const nomeMes = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" });
 const nomeDia = new Intl.DateTimeFormat("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" });
 const nomeDoMes = (mes) => new Intl.DateTimeFormat("pt-BR", { month: "long" }).format(deIso(mes.slice(0, 7) + "-01"));
@@ -1170,14 +1178,23 @@ function extratoHtml(doMes, mes, hj) {
       ? `<div class="nota num" style="margin:16px 4px 0">${lista.length} ${lista.length === 1 ? "lançamento" : "lançamentos"} · ${brl.format(total)} em ${nomeDoMes(mes)}</div>${diasHtml(lista, hj)}`
       : '<div class="vazio">Nada nessa categoria neste mês.</div>';
   }
+  const soma = (ls) => ls.reduce((s, l) => s + Number(l.valor), 0);
+  const qtd = (n) => `${n} ${n === 1 ? "lançamento" : "lançamentos"}`;
   if (estado.filtro === "pendentes") {
     const lista = doMes.filter((l) => !l.pago);
-    return lista.length ? diasHtml(lista, hj) : '<div class="vazio">Nada sem check neste mês.</div>';
+    if (!lista.length) return '<div class="vazio">Nada sem check neste mês.</div>';
+    const pagar = soma(lista.filter((l) => l.tipo === "despesa")), receber = soma(lista.filter((l) => l.tipo === "receita"));
+    const partes = [pagar ? `${brl.format(pagar)} a pagar` : "", receber ? `${brl.format(receber)} a receber` : ""].filter(Boolean).join(" e ");
+    return `<div class="nota num total-filtro">${qtd(lista.length)} sem check em ${nomeDoMes(mes)}${partes ? ` · ${partes}` : ""}</div>${diasHtml(lista, hj)}`;
   }
+  let totalFiltro = "";
   if (estado.filtro === "despesas" || estado.filtro === "receitas") {
     const tipo = estado.filtro === "despesas" ? "despesa" : "receita";
     doMes = doMes.filter((l) => l.tipo === tipo);
     if (!doMes.length) return '<div class="vazio">Nada nesse filtro.</div>';
+    const total = soma(doMes), feito = soma(doMes.filter((l) => l.pago));
+    const falta = r2(total - feito);
+    totalFiltro = `<div class="nota num total-filtro">${qtd(doMes.length)} · <b>${brl.format(total)}</b> em ${nomeDoMes(mes)}${falta > 0 ? ` · ${feito > 0 ? `${brl.format(feito)} com check, ` : ""}${brl.format(falta)} ${tipo === "despesa" ? "a pagar" : "a receber"}` : ""}</div>`;
   }
   if (!doMes.length) return `<div class="vazio">Nenhum lançamento em ${mesCurto(mes + "-01")}.<br>Toque em + para adicionar.</div>`;
 
@@ -1185,7 +1202,7 @@ function extratoHtml(doMes, mes, hj) {
   const atrasados = doMes.filter((l) => l.data < hj && !l.pago);
   const deHoje = doMes.filter((l) => l.data === hj);
   const futuros = doMes.filter((l) => l.data > hj);
-  let out = "";
+  let out = totalFiltro;
 
   if (pagos.length) {
     const ini = pagos[0].data, fim = pagos[pagos.length - 1].data;
@@ -1215,6 +1232,8 @@ function itemHtml(l, hj, op = {}) {
   const textos = [], tags = [];
   if (!l.caixinha_id) textos.push(esc(nomeCatDe(l)));
   if (l.parcelas) textos.push(`<span class="num">${l.parcela}/${l.parcelas}</span>`);
+  const cxM = l.caixinha_id && l.valor_moeda ? caixinhaDe(l.caixinha_id)?.moeda : null;
+  if (cxM) textos.push(`<span class="num">${moedaFmt(cxM).format(Number(l.valor_moeda))}</span>`);
   if (l.caixinha_id) tags.push(`<span class="tag guardar">${l.tipo === "despesa" ? "guardar" : "resgate"}</span>`);
   else if (l.recorrente) textos.push("fixa");
   // No bloco de atrasados o título já diz o estado; o texto só repetiria.
@@ -2135,19 +2154,28 @@ function guardadoEm(lista) {
 }
 
 // Saldo de uma caixinha: o que já saiu da conta para ela (com check) ou o saldo informado na mão.
+// Caixinha em moeda: atual/guardado seguem em R$ (o que saiu da conta); atualM é o saldo na moeda
+// (comprado menos usado, ou o saldo informado na mão, que é na moeda) e cotacao é a média paga.
 function saldoCaixinha(c) {
-  let guardado = 0, depoisDoReal = 0, previsto = 0;
+  let guardado = 0, depoisDoReal = 0, previsto = 0, guardadoM = 0, depoisDoRealM = 0, previstoM = 0;
   for (const l of estado.lancs) {
     if (l.caixinha_id !== c.id) continue;
-    const v = (l.tipo === "despesa" ? 1 : -1) * Number(l.valor);
-    if (!l.pago) { previsto += v; continue; }
-    guardado += v;
-    if (c.saldo_real_em && l.data > c.saldo_real_em) depoisDoReal += v;
+    const sinal = l.tipo === "despesa" ? 1 : -1, v = sinal * Number(l.valor), vm = sinal * Number(l.valor_moeda || 0);
+    if (!l.pago) { previsto += v; previstoM += vm; continue; }
+    guardado += v; guardadoM += vm;
+    if (c.saldo_real_em && l.data > c.saldo_real_em) { depoisDoReal += v; depoisDoRealM += vm; }
   }
   const temReal = c.saldo_real != null;
+  if (c.moeda) {
+    const atualM = temReal ? Number(c.saldo_real) + depoisDoRealM : guardadoM;
+    return { guardado: r2(guardado), atual: r2(guardado), rendeu: 0, previsto: r2(previsto),
+      atualM: r2(atualM), previstoM: r2(previstoM), cotacao: guardadoM > 0 && guardado > 0 ? guardado / guardadoM : null };
+  }
   const atual = temReal ? Number(c.saldo_real) + depoisDoReal : guardado;
   return { guardado: r2(guardado), atual: r2(atual), rendeu: temReal ? r2(atual - guardado) : 0, previsto: r2(previsto) };
 }
+// Saldo que conta para o objetivo: na moeda da caixinha.
+const saldoBase = (c, s) => (c.moeda ? s.atualM : s.atual);
 function totalGuardado() { return r2(caixinhasAtivas().reduce((s, c) => s + saldoCaixinha(c).atual, 0)); }
 
 function serieDaCaixinha(c) {
@@ -2158,18 +2186,26 @@ function planoCaixinha(c) {
   const s = saldoCaixinha(c), serie = serieDaCaixinha(c);
   const mensal = serie ? Number(serie.ultimo.valor) : 0;
   const obj = c.objetivo ? Number(c.objetivo) : 0;
-  const falta = obj ? r2(Math.max(0, obj - s.atual)) : 0;
+  const base = saldoBase(c, s);
+  const falta = obj ? r2(Math.max(0, obj - base)) : 0;
   const mesAtual = hoje().slice(0, 7);
   // Conta o mês atual: o depósito dele ainda pode acontecer.
   const meses = c.prazo ? Math.max(1, mesesEntre(mesAtual, c.prazo.slice(0, 7)) + 1) : null;
   const precisa = obj && meses ? r2(falta / meses) : null;
-  const chegaEm = obj && falta > 0 && mensal > 0 ? somarMeses(mesAtual + "-01", Math.ceil(falta / mensal) - 1).slice(0, 7) : null;
-  return { ...s, mensal, serie, obj, falta, meses, precisa, chegaEm, fracao: obj ? Math.min(1, s.atual / obj) : null };
+  // Depósito mensal é em R$; na caixinha em moeda não dá para prever quando chega (depende da cotação).
+  const chegaEm = !c.moeda && obj && falta > 0 && mensal > 0 ? somarMeses(mesAtual + "-01", Math.ceil(falta / mensal) - 1).slice(0, 7) : null;
+  return { ...s, mensal, serie, obj, falta, meses, precisa, chegaEm, fracao: obj ? Math.min(1, Math.max(0, base) / obj) : null };
 }
 
 function statusCaixinha(c, p) {
   const ritmo = p.mensal ? `${brl.format(p.mensal)} por mês` : "";
   if (p.obj && !p.falta) return { txt: "Chegou no objetivo.", tom: "bom" };
+  if (c.moeda) {
+    const f = moedaFmt(c.moeda);
+    if (p.obj && c.prazo) return { txt: `Para chegar até ${mesCurto(c.prazo)}: ${f.format(p.precisa)} por mês.`, tom: "perto" };
+    if (p.obj) return { txt: `Faltam ${f.format(p.falta)}.`, tom: "perto" };
+    return { txt: p.cotacao ? `Cotação média ${brl.format(p.cotacao)}.` : `Guardado em ${NOME_MOEDA[c.moeda][1]}.`, tom: "" };
+  }
   if (p.obj && c.prazo) {
     const prazo = mesCurto(c.prazo);
     if (p.mensal && p.mensal + 0.005 >= p.precisa) return { txt: `Guardando ${ritmo}, chega lá em ${mesCurto(p.chegaEm + "-01")}, dentro do prazo (${prazo}).`, tom: "bom" };
@@ -2216,8 +2252,10 @@ function renderCaixinhas() {
       ${doMes ? `<small class="num">${doMes > 0 ? `${brl.format(doMes)} guardados` : `${brl.format(-doMes)} resgatados`} em ${nomeDoMes(mesAtual)}, contando o previsto</small>` : ""}
     </div>` +
     lista.map((c) => {
-      const p = planoCaixinha(c), st = statusCaixinha(c, p);
-      const real = c.saldo_real != null
+      const p = planoCaixinha(c), st = statusCaixinha(c, p), f = moedaFmt(c.moeda), base = saldoBase(c, p);
+      const real = c.moeda
+        ? (p.guardado ? `<div class="nota num">Custou ${brl.format(p.guardado)}${p.cotacao ? ` · cotação média ${brl.format(p.cotacao)}` : ""}${c.saldo_real != null ? ` · saldo informado em ${dataMedia(c.saldo_real_em)}` : ""}.</div>` : "")
+        : c.saldo_real != null
         ? `<div class="nota num">Saldo informado em ${dataMedia(c.saldo_real_em)}. ${p.rendeu >= 0 ? `Rendeu ${brl.format(p.rendeu)}` : `Tem ${brl.format(-p.rendeu)} a menos`} além do que foi guardado pelo app.</div>`
         : "";
       const antes = fracaoAntes.get(c.id), agora = p.fracao ?? 0;
@@ -2229,14 +2267,14 @@ function renderCaixinhas() {
         <button class="cx-cab" type="button" data-editar-caixa="${c.id}">
           <span class="cat-ic cx">${caixaIcone(c.icone)}</span>
           <span class="cx-txt"><span class="cx-nome">${esc(c.nome)}</span><small class="num ${st.tom}">${festa ? '<svg class="ic feito" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : ""}${st.txt}</small></span>
-          <b class="num">${brl.format(p.atual)}</b>
+          <b class="num">${f.format(base)}</b>
         </button>
         ${p.obj ? `<div class="trilho"><span class="enche receita ${cresce ? "cresce" : ""}" style="width:${(p.fracao * 100).toFixed(1)}%${cresce ? `;--de:${(antes / agora).toFixed(3)}` : ""}"></span></div>
-          <div class="barra-rodape num"><span>${Math.round(p.fracao * 100)}% de ${brl.format(p.obj)}</span><span>${p.falta ? `faltam ${brl.format(p.falta)}` : "objetivo alcançado"}</span></div>` : ""}
+          <div class="barra-rodape num"><span>${Math.round(p.fracao * 100)}% de ${f.format(p.obj)}</span><span>${p.falta ? `faltam ${f.format(p.falta)}` : "objetivo alcançado"}</span></div>` : ""}
         ${real}
         <div class="duas">
           <button class="btn sec" type="button" data-guardar="${c.id}">Guardar</button>
-          <button class="btn sec" type="button" data-resgatar="${c.id}" ${p.atual > 0 ? "" : "disabled"}>Resgatar</button>
+          <button class="btn sec" type="button" data-resgatar="${c.id}" ${base > 0 ? "" : "disabled"}>${c.moeda ? "Usar" : "Resgatar"}</button>
         </div>
       </div>`;
     }).join("") +
@@ -2280,12 +2318,16 @@ function abrirCaixa(c) {
   $("caixa-nome").value = c ? c.nome : "";
   caixaIconeSel = c ? c.icone : "cofre";
   renderIconesCaixa();
+  $("caixa-moeda").value = c?.moeda || "";
+  // Trocar a moeda depois de ter movimento bagunçaria o saldo: só na criação ou sem movimento.
+  $("caixa-moeda").disabled = !!(c && estado.lancs.some((l) => l.caixinha_id === c.id));
+  rotulosMoedaCaixa();
   $("caixa-obj").value = c?.objetivo ? mostrarValor(Number(c.objetivo)) : "";
   $("caixa-prazo").value = c?.prazo ? c.prazo.slice(0, 7) : "";
   $("caixa-mensal").value = p?.mensal ? mostrarValor(p.mensal) : "";
   $("caixa-dia").value = p?.serie ? Number(p.serie.ultimo.data.slice(8)) : 5;
   $("caixa-real").value = "";
-  $("caixa-real").placeholder = p ? mostrarValor(p.atual) : "0,00";
+  $("caixa-real").placeholder = p ? mostrarValor(saldoBase(c, p)) : "0,00";
   $("caixa-erro").textContent = "";
   $("caixa-acoes").hidden = !c;
   const temMov = c && estado.lancs.some((l) => l.caixinha_id === c.id);
@@ -2294,14 +2336,25 @@ function abrirCaixa(c) {
   abrirPainel($("painel-caixa"));
 }
 
+function rotulosMoedaCaixa() {
+  const m = $("caixa-moeda").value, s = m ? moedaFmt(m).formatToParts(0).find((x) => x.type === "currency").value : "R$";
+  $("caixa-obj-rot").textContent = `Objetivo (${s}, opcional)`;
+  $("caixa-real-rot").textContent = m ? `Quanto tem hoje em ${NOME_MOEDA[m][1]} (opcional)` : "Saldo no banco hoje (opcional, com rendimento)";
+  $("caixa-real-nota").textContent = m
+    ? `Cada vez que comprar ${NOME_MOEDA[m][1]}, use Guardar e informe quanto pagou em reais e quanto recebeu. O app mostra a cotação média.`
+    : "Se o dinheiro rende num CDB, poupança ou Tesouro, informe o saldo que aparece lá. O app mostra quanto rendeu.";
+}
+$("caixa-moeda").addEventListener("change", () => { rotulosMoedaCaixa(); previaCaixa(); });
+
 function previaCaixa() {
   const obj = lerValor($("caixa-obj").value), prazo = $("caixa-prazo").value, mensal = lerValor($("caixa-mensal").value);
-  const atual = caixaEditando ? planoCaixinha(caixaEditando).atual : 0;
+  const moeda = $("caixa-moeda").value || null, fmt = moedaFmt(moeda);
+  const atual = caixaEditando ? saldoBase({ ...caixaEditando, moeda }, planoCaixinha({ ...caixaEditando, moeda })) : 0;
   const nome = $("caixa-nome").value.trim();
   const media = gastoMedioMensal();
   const sug = $("caixa-sug");
   const pareceEmergencia = caixaIconeSel === "escudo" || /emerg|reserva/.test(normalizar(nome));
-  sug.hidden = !(pareceEmergencia && media);
+  sug.hidden = !(pareceEmergencia && media && !moeda);
   if (!sug.hidden) {
     const seis = Math.round(media.valor * 6 / 100) * 100;
     sug.innerHTML = `${vc("Vocês gastam", "Você gasta")} em média <b class="num">${brl.format(media.valor)}</b> por mês (${media.meses} ${media.meses === 1 ? "mês" : "meses"}). A reserva costuma ser de 6 meses: <button class="link" type="button" data-usar-seis="${seis}">usar ${brl.format(seis)}</button>`;
@@ -2310,9 +2363,9 @@ function previaCaixa() {
   const linhas = [];
   if (falta && prazo) {
     const meses = Math.max(1, mesesEntre(hoje().slice(0, 7), prazo) + 1);
-    linhas.push(`Para chegar a ${brl.format(obj)} até ${mesCurto(prazo + "-01")}: <b class="num">${brl.format(falta / meses)}</b> por mês, em ${meses} ${meses === 1 ? "mês" : "meses"}.`);
+    linhas.push(`Para chegar a ${fmt.format(obj)} até ${mesCurto(prazo + "-01")}: <b class="num">${fmt.format(falta / meses)}</b> por mês, em ${meses} ${meses === 1 ? "mês" : "meses"}.`);
   }
-  if (falta && mensal > 0) linhas.push(`Com ${brl.format(mensal)} por mês, chega lá em ${mesCurto(somarMeses(hoje().slice(0, 7) + "-01", Math.ceil(falta / mensal) - 1))}.`);
+  if (falta && mensal > 0 && !moeda) linhas.push(`Com ${brl.format(mensal)} por mês, chega lá em ${mesCurto(somarMeses(hoje().slice(0, 7) + "-01", Math.ceil(falta / mensal) - 1))}.`);
   p.innerHTML = linhas.map((x) => `<span>${x}</span>`).join("");
   p.hidden = !linhas.length;
 }
@@ -2385,6 +2438,7 @@ $("painel-caixa").addEventListener("submit", async (ev) => {
     const linha = {
       id: c?.id || crypto.randomUUID(), casa_id: estado.casa.id, nome, icone: caixaIconeSel,
       objetivo: obj, prazo: prazo ? prazo + "-01" : null, atualizado_em: new Date().toISOString(),
+      ...($("caixa-moeda").disabled ? {} : { moeda: $("caixa-moeda").value || null }),
       ...(c ? {} : { ordem: (estado.caixinhas || []).length }),
       ...(real !== null ? { saldo_real: real, saldo_real_em: hoje() } : {}),
     };
@@ -2433,46 +2487,110 @@ $("caixa-apagar").onclick = async () => {
 let movSel = null; // { c, tipo }
 function abrirMov(c, tipo) {
   if (!c) return;
-  movSel = { c, tipo, id: crypto.randomUUID() };
-  const guardar = tipo === "despesa", p = planoCaixinha(c);
-  $("mov-tit").textContent = guardar ? `Guardar em ${c.nome}` : `Resgatar de ${c.nome}`;
+  movSel = { c, tipo, id: crypto.randomUUID(), id2: crypto.randomUUID(), moedaManual: false };
+  const guardar = tipo === "despesa", p = planoCaixinha(c), m = c.moeda;
+  const usar = m && !guardar; // caixinha em moeda: "usar" paga algo com o dinheiro dela, sem passar pela conta
+  $("mov-tit").textContent = usar ? `Usar ${NOME_MOEDA[m][1]} de ${c.nome}` : guardar ? `Guardar em ${c.nome}` : `Resgatar de ${c.nome}`;
   $("mov-valor").value = guardar && p.mensal ? mostrarValor(p.mensal) : "";
+  $("mov-moeda").value = "";
+  $("mov-para").value = "";
+  $("mov-para-rot").hidden = !usar;
+  $("mov-valor-rot").hidden = !!usar;
+  $("mov-moeda-rot").hidden = !m;
+  if (m) $("mov-moeda-tit").textContent = `${NOME_MOEDA[m][1][0].toUpperCase() + NOME_MOEDA[m][1].slice(1)} ${guardar ? "comprados" : "usados"} (${moedaFmt(m).formatToParts(0).find((x) => x.type === "currency").value})`;
+  $("mov-cotacao").hidden = !m;
+  $("mov-cotacao").textContent = "";
   $("mov-data").value = hoje();
   $("mov-feito").checked = true;
-  $("mov-feito-rot").textContent = guardar ? "Já saiu da conta" : "Já voltou para a conta";
-  $("mov-nota").textContent = guardar
-    ? `Sai do saldo da conta e entra na caixinha. Ela tem ${brl.format(p.atual)}.`
+  $("mov-feito-rot").textContent = usar ? "Já foi pago" : guardar ? "Já saiu da conta" : "Já voltou para a conta";
+  $("mov-nota").textContent = usar
+    ? `A caixinha tem ${moedaFmt(m).format(p.atualM)}. Entra como gasto em reais pela cotação média${p.cotacao ? ` (${brl.format(p.cotacao)})` : ""}, sem mexer no saldo da conta.`
+    : m ? `Sai do saldo da conta em reais e entra na caixinha em ${NOME_MOEDA[m][1]}. Ela tem ${moedaFmt(m).format(p.atualM)}.`
+    : guardar ? `Sai do saldo da conta e entra na caixinha. Ela tem ${brl.format(p.atual)}.`
     : `Volta para o saldo da conta. A caixinha tem ${brl.format(p.atual)}.`;
   $("mov-erro").textContent = "";
+  if (m && guardar) mostrarCotacao(m);
   abrirPainel($("painel-mov"));
-  setTimeout(() => $("mov-valor").focus(), 300);
+  setTimeout(() => $(usar ? "mov-para" : "mov-valor").focus(), 300);
 }
 $("mov-data").addEventListener("change", () => { $("mov-feito").checked = $("mov-data").value <= hoje(); });
+
+// Cotação comercial de hoje (só como referência; a compra real tem IOF e taxa). Guarda por 30 min.
+const cotacoes = new Map();
+async function cotacaoHoje(m) {
+  const c = cotacoes.get(m);
+  if (c && Date.now() - c.em < 30 * 60 * 1000) return c.valor;
+  try {
+    const r = await fetch(`https://economia.awesomeapi.com.br/json/last/${m}-BRL`, { cache: "no-store" });
+    const j = await r.json();
+    const valor = Number(j?.[m + "BRL"]?.bid);
+    if (!(valor > 0)) return null;
+    cotacoes.set(m, { valor, em: Date.now() });
+    return valor;
+  } catch (e) { return null; }
+}
+async function mostrarCotacao(m) {
+  const v = await cotacaoHoje(m);
+  if (!movSel || movSel.c.moeda !== m) return;
+  movSel.cotacao = v;
+  $("mov-cotacao").textContent = v
+    ? `Cotação comercial agora: ${brl.format(v)}. Na compra, com IOF e taxa, sai um pouco mais caro: confira quanto recebeu e corrija.`
+    : "Não consegui buscar a cotação de hoje. Digite quanto recebeu.";
+  estimarMoeda();
+}
+// Enquanto a pessoa não digita os euros, o app estima pela cotação comercial.
+function estimarMoeda() {
+  if (!movSel?.c.moeda || movSel.tipo !== "despesa" || movSel.moedaManual) return;
+  const rs = lerValor($("mov-valor").value);
+  $("mov-moeda").value = movSel.cotacao && rs > 0 ? mostrarValor(r2(rs / movSel.cotacao)) : "";
+}
+$("mov-valor").addEventListener("input", estimarMoeda);
+$("mov-moeda").addEventListener("input", () => { if (movSel) movSel.moedaManual = true; });
 
 $("painel-mov").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const { c, tipo } = movSel || {};
   if (!c) return;
   const erro = (m) => { $("mov-erro").textContent = m; };
-  const valor = lerValor($("mov-valor").value), data = $("mov-data").value;
-  if (!(valor > 0)) return erro("Digite um valor, por exemplo 200 ou 150,50.");
+  const m = c.moeda, usar = m && tipo === "receita", fm = moedaFmt(m);
+  const data = $("mov-data").value, qm = m ? lerValor($("mov-moeda").value) : null;
+  const s = saldoCaixinha(c);
+  // Usar: o valor em reais vem da cotação média (o que esse dinheiro custou).
+  const valor = usar ? r2(qm * (s.cotacao || movSel.cotacao || 0)) : lerValor($("mov-valor").value);
+  const para = $("mov-para").value.trim().replace(/\s+/g, " ");
+  if (usar && !para) return erro("Diga para que foi, por exemplo: Entrada do processo.");
+  if (m && !(qm > 0)) return erro(`Digite quantos ${NOME_MOEDA[m][1]}, por exemplo 600 ou 150,50.`);
+  if (!(valor > 0)) return erro(usar ? "Não sei a cotação desse dinheiro. Guarde uma compra antes de usar." : "Digite um valor, por exemplo 200 ou 150,50.");
   if (!data) return erro("Escolha a data.");
-  const saldo = saldoCaixinha(c).atual;
-  if (tipo === "receita" && valor > saldo + 0.005) return erro(`A caixinha tem só ${brl.format(saldo)}.`);
+  if (m && tipo === "receita" && qm > s.atualM + 0.005) return erro(`A caixinha tem só ${fm.format(s.atualM)}.`);
+  if (!m && tipo === "receita" && valor > s.atual + 0.005) return erro(`A caixinha tem só ${brl.format(s.atual)}.`);
   const btn = $("mov-salvar");
   btn.disabled = true;
   try {
+    const pago = $("mov-feito").checked;
     const linha = {
       id: movSel.id, casa_id: estado.casa.id, descricao: tipo === "despesa" ? `Guardar ${c.nome}` : `Resgate ${c.nome}`,
-      tipo, valor, data, pago: $("mov-feito").checked, recorrente: false, parcela: null, parcelas: null, grupo: null, caixinha_id: c.id,
+      tipo, valor, data, pago, recorrente: false, parcela: null, parcelas: null, grupo: null, caixinha_id: c.id,
       ...(estado.temCategoria ? { categoria: "outros" } : {}),
+      ...(m ? { valor_moeda: qm } : {}),
+      ...(usar ? { observacao: `Usado: ${para}`.slice(0, 300) } : {}),
     };
-    const { error } = await sb.from("lancamentos").upsert(linha);
+    // Usar = o dinheiro sai da caixinha e vira gasto, sem passar pela conta (resgate + despesa no mesmo valor).
+    const linhas = usar ? [linha, {
+      id: movSel.id2, casa_id: estado.casa.id, descricao: para, tipo: "despesa", valor, data, pago,
+      recorrente: false, parcela: null, parcelas: null, grupo: null, caixinha_id: null,
+      ...(estado.temCategoria ? { categoria: adivinharCategoria(para, "despesa") } : {}),
+      observacao: `Pago com ${fm.format(qm)} da caixinha ${c.nome}`.slice(0, 300),
+    }] : [linha];
+    const { error } = await sb.from("lancamentos").upsert(linhas);
     if (error) throw error;
-    movSel.id = crypto.randomUUID();
+    movSel.id = crypto.randomUUID(); movSel.id2 = crypto.randomUUID();
     await carregar();
     vibrar(12);
-    avisar(tipo === "despesa" ? `${brl.format(valor)} guardados em ${c.nome}.` : `${brl.format(valor)} resgatados de ${c.nome}.`, () => apagarIds([linha.id]));
+    const ids = linhas.map((x) => x.id);
+    avisar(usar ? `${fm.format(qm)} usados: ${para} (${brl.format(valor)}).`
+      : tipo === "despesa" ? `${m ? `${fm.format(qm)} (${brl.format(valor)})` : brl.format(valor)} guardados em ${c.nome}.`
+      : `${brl.format(valor)} resgatados de ${c.nome}.`, () => apagarIds(ids));
     abrirCaixinhas();
   } catch (e) {
     erro(msgErro(e));
